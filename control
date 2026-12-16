@@ -5,6 +5,6 @@ Description: Przyciski lokalnej kolejki i automatyczne przechodzenie dalej w You
 Maintainer: YTLitePlus
 Author: YTLitePlus
 Section: Tweaks
-Version: 0.0.2+build23
+Version: 0.0.5+build1
 Depends: mobilesubstrate
 

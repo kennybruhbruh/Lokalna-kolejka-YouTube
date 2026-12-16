@@ -35,6 +35,8 @@
 
 #import "LocalQueueManager.h"
 #import "YTLPLocalization.h"
+#import "YTLPToast.h"
+#import "YTLPTopBarButton.h"
 #import "LocalQueueViewController.h"
 #import <objc/runtime.h>
 
@@ -418,10 +420,8 @@ static void ytlp_playNextFromQueue(void) {
         ytlp_resetState(@"queue empty");
 
         // Notify user that queue is complete
-        Class HUD = objc_getClass("GOOHUDManagerInternal");
-        Class HUDMsg = objc_getClass("YTHUDMessage");
-        if (HUD && HUDMsg) {
-            [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"✓ Queue complete")]];
+        {
+            YTLPShowToast(YTLPLocalizedString(@"✓ Queue complete"));
         }
         return;
     }
@@ -455,10 +455,8 @@ static void ytlp_playNextFromQueue(void) {
                 [[YTLPLocalQueueManager shared] insertVideoId:nextId title:nextTitle atIndex:0];
                 ytlp_resetState(@"navigation failed");
 
-                Class HUD = objc_getClass("GOOHUDManagerInternal");
-                Class HUDMsg = objc_getClass("YTHUDMessage");
-                if (HUD && HUDMsg) {
-                    [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"⚠ Navigation failed, video re-added")]];
+                {
+                    YTLPShowToast(YTLPLocalizedString(@"⚠ Navigation failed, video re-added"));
                 }
             } else if ([currentVideoId isEqualToString:nextId]) {
                 // Successfully navigated
@@ -476,16 +474,14 @@ static void ytlp_playNextFromQueue(void) {
 
     // Show toast with video title or ID (only if app is in foreground)
     if (!ytlp_isAppInBackground()) {
-        Class HUD = objc_getClass("GOOHUDManagerInternal");
-        Class HUDMsg = objc_getClass("YTHUDMessage");
-        if (HUD && HUDMsg) {
+        {
             NSInteger remaining = [[YTLPLocalQueueManager shared] allItems].count;
             NSString *displayName = (nextTitle.length > 0) ? nextTitle : nextId;
             if (displayName.length > 40) displayName = [[displayName substringToIndex:37] stringByAppendingString:@"..."];
             NSString *message = (remaining > 0)
                 ? [NSString stringWithFormat:YTLPLocalizedString(@"▶ %@ (%ld more)"), displayName, (long)remaining]
                 : [NSString stringWithFormat:YTLPLocalizedString(@"▶ %@ (last)"), displayName];
-            [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:message]];
+            YTLPShowToast(message);
         }
     }
 
@@ -539,10 +535,8 @@ static void ytlp_playNextFromQueueForced(void) {
         ytlp_updateAutoplayState();
         ytlp_resetState(@"queue empty");
 
-        Class HUD = objc_getClass("GOOHUDManagerInternal");
-        Class HUDMsg = objc_getClass("YTHUDMessage");
-        if (HUD && HUDMsg) {
-            [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"✓ Queue complete")]];
+        {
+            YTLPShowToast(YTLPLocalizedString(@"✓ Queue complete"));
         }
         return;
     }
@@ -560,16 +554,14 @@ static void ytlp_playNextFromQueueForced(void) {
     #endif
 
     // Show toast
-    Class HUD = objc_getClass("GOOHUDManagerInternal");
-    Class HUDMsg = objc_getClass("YTHUDMessage");
-    if (HUD && HUDMsg) {
+    {
         NSInteger remaining = [[YTLPLocalQueueManager shared] allItems].count;
         NSString *displayName = (nextTitle.length > 0) ? nextTitle : nextId;
         if (displayName.length > 40) displayName = [[displayName substringToIndex:37] stringByAppendingString:@"..."];
         NSString *message = (remaining > 0)
             ? [NSString stringWithFormat:YTLPLocalizedString(@"▶ %@ (%ld more)"), displayName, (long)remaining]
             : [NSString stringWithFormat:YTLPLocalizedString(@"▶ %@ (last)"), displayName];
-        [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:message]];
+        YTLPShowToast(message);
     }
 
     // Navigate using YouTube's command system (always - no background autonav)
@@ -1676,32 +1668,48 @@ static BOOL ytlp_setActionHandler(id action, void (^handler)(id)) {
 }
 
 // Last resort: build a brand-new action that has our handler, reusing title/icon of the native one.
-static id ytlp_makeReplacementAction(id nativeAction, void (^handler)(id)) {
+// Marks an action as ours (the sheet hook ignores identifiers starting with "ytlp_").
+static void ytlp_tagAsOwnAction(id action) {
+    static NSString *const identifier = @"ytlp_add_to_local_queue";
+    if (!action) return;
+    Ivar iv = class_getInstanceVariable([action class], "_accessibilityIdentifier");
+    if (iv) {
+        const char *enc = ivar_getTypeEncoding(iv);
+        if (enc && enc[0] == '@') { object_setIvar(action, iv, identifier); return; }
+    }
+    @try { [action setValue:identifier forKey:@"accessibilityIdentifier"]; } @catch (__unused NSException *e) {}
+}
+
+// Builds a YTActionSheetAction with our handler. `nativeAction` (optional) supplies the icon and, when
+// `titleOverride` is empty, the title.
+static id ytlp_makeReplacementAction(id nativeAction, NSString *titleOverride, void (^handler)(id)) {
     Class cls = objc_getClass("YTActionSheetAction");
     if (!cls || !handler) return nil;
 
-    NSString *title = nil;
+    NSString *title = titleOverride;
     UIImage *icon = nil;
-    @try { title = [nativeAction valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+    if (title.length == 0) {
+        @try { title = [nativeAction valueForKey:@"title"]; } @catch (__unused NSException *e) {}
+    }
     @try { icon = [nativeAction valueForKey:@"iconImage"]; } @catch (__unused NSException *e) {}
     if (![title isKindOfClass:[NSString class]] || title.length == 0) title = YTLPLocalizedString(@"Add to Local Queue");
-    if (![icon isKindOfClass:[UIImage class]]) icon = nil;
+    if (![icon isKindOfClass:[UIImage class]]) icon = [UIImage systemImageNamed:@"text.badge.plus"];
 
     id h = [handler copy];
+    id result = nil;
 
     SEL s1 = sel_getUid("actionWithTitle:iconImage:style:handler:");
-    if ([cls respondsToSelector:s1]) {
-        return ((id (*)(id, SEL, id, id, NSInteger, id))objc_msgSend)(cls, s1, title, icon, 0, h);
-    }
     SEL s2 = sel_getUid("actionWithTitle:iconImage:accessibilityIdentifier:handler:");
-    if ([cls respondsToSelector:s2]) {
-        return ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(cls, s2, title, icon, @"ytlp_add_to_queue", h);
-    }
     SEL s3 = sel_getUid("actionWithTitle:titleColor:iconImage:iconColor:disableAutomaticButtonColor:accessibilityIdentifier:handler:");
-    if ([cls respondsToSelector:s3]) {
-        return ((id (*)(id, SEL, id, id, id, id, BOOL, id, id))objc_msgSend)(cls, s3, title, nil, icon, nil, NO, @"ytlp_add_to_queue", h);
+    if ([cls respondsToSelector:s1]) {
+        result = ((id (*)(id, SEL, id, id, NSInteger, id))objc_msgSend)(cls, s1, title, icon, 0, h);
+    } else if ([cls respondsToSelector:s2]) {
+        result = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(cls, s2, title, icon, @"ytlp_add_to_local_queue", h);
+    } else if ([cls respondsToSelector:s3]) {
+        result = ((id (*)(id, SEL, id, id, id, id, BOOL, id, id))objc_msgSend)(cls, s3, title, nil, icon, nil, NO, @"ytlp_add_to_local_queue", h);
     }
-    return nil;
+    if (result) ytlp_tagAsOwnAction(result);
+    return result;
 }
 
 
@@ -1711,6 +1719,12 @@ static id ytlp_makeReplacementAction(id nativeAction, void (^handler)(id)) {
 // The renderers passed to -actionsForRenderers: describe exactly the video the menu was opened
 // for (queue/playlist/share endpoints all carry its id). They are GPB messages, which the generic
 // object-graph scanner deliberately skips, so read them through -description instead.
+
+// When ON the native "Add to queue" action is left alone (it controls the TV / cast queue) and
+// a separate "Add to Local Queue" entry is added to the video menu instead of replacing it.
+static BOOL YTLP_SeparateMenuItemEnabled(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_separate_menu_item"];
+}
 
 static BOOL YTLP_DiagnosticsEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_diagnostics_enabled"];
@@ -1722,7 +1736,7 @@ static NSString *ytlp_descriptionOfObject(id obj) {
     return [d isKindOfClass:[NSString class]] ? d : nil;
 }
 
-static BOOL ytlp_looksLikeMenuVideoId(NSString *s) {
+static BOOL ytlp_looksLikeVideoId(NSString *s) {
     if (s.length != 11) return NO;
     BOOL hasLower = [s rangeOfCharacterFromSet:[NSCharacterSet lowercaseLetterCharacterSet]].location != NSNotFound;
     BOOL hasUpper = [s rangeOfCharacterFromSet:[NSCharacterSet uppercaseLetterCharacterSet]].location != NSNotFound;
@@ -1762,7 +1776,7 @@ static NSString *ytlp_videoIdFromMenuRenderers(NSArray *renderers) {
         }
         for (NSTextCheckingResult *m in [quotedRegex matchesInString:desc options:0 range:full]) {
             NSString *vid = [desc substringWithRange:[m rangeAtIndex:1]];
-            if (!ytlp_looksLikeMenuVideoId(vid)) continue;
+            if (!ytlp_looksLikeVideoId(vid)) continue;
             looseVotes[vid] = @([looseVotes[vid] integerValue] + 1);
         }
     }
@@ -1912,8 +1926,14 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
             }
         }
 
-        // Only replace if we found the existing action - don't add new ones
-        if (queueIndex != NSNotFound && queueIndex < actions.count) {
+        // Normal mode: replace the handler of the native action.
+        // Separate mode: leave the native action alone (it drives the TV / cast queue) and add our own
+        // entry next to it. In that mode an exact video id in the menu data is enough to know this is a
+        // video menu, so it works even when the native action is missing or has an unknown label.
+        BOOL separateItem = YTLP_SeparateMenuItemEnabled();
+        NSString *earlyExactVideoId = separateItem ? ytlp_videoIdFromMenuRenderers(renderers) : nil;
+        BOOL nativeFound = (queueIndex != NSNotFound && queueIndex < actions.count);
+        if (nativeFound || earlyExactVideoId.length > 0) {
             NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
             BOOL hasRecentTap = (now - ytlp_lastTapTime) < 5.0; // 5 second window
             
@@ -1923,7 +1943,7 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
 
             NSString *renderersVideoId = ytlp_findVideoIdInRenderers(renderers, currentVideoId);
             // Exact id of the video this menu belongs to (preferred over every heuristic below)
-            NSString *exactVideoId = ytlp_videoIdFromMenuRenderers(renderers);
+            NSString *exactVideoId = earlyExactVideoId.length > 0 ? earlyExactVideoId : ytlp_videoIdFromMenuRenderers(renderers);
             
             if (hasRecentTap && ytlp_lastTappedVideoId.length > 0) {
                 videoId = ytlp_lastTappedVideoId;
@@ -1952,7 +1972,7 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
                 ytlp_lastMenuContextTime = [[NSDate date] timeIntervalSince1970];
             }
             
-            id action = actions[queueIndex];
+            id action = nativeFound ? actions[queueIndex] : nil;
             void (^newHandler)(id) = ^(id a){
                 
                 NSString *currentVideoIdNow = ytlp_getCurrentVideoId();
@@ -2017,17 +2037,15 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
                     // Add to queue immediately
                     [[YTLPLocalQueueManager shared] addVideoId:resolvedVideoId title:resolvedTitle];
                     
-                    Class HUD = objc_getClass("GOOHUDManagerInternal");
-                    Class HUDMsg = objc_getClass("YTHUDMessage");
                     
                     // If we have a title, show it immediately
                     if (resolvedTitle.length > 0) {
                         NSString *displayName = resolvedTitle;
                         if (displayName.length > 35) displayName = [[displayName substringToIndex:32] stringByAppendingString:@"..."];
-                        if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:[NSString stringWithFormat:YTLPLocalizedString(@"✅ Added: %@"), displayName]]];
+                        YTLPShowToast([NSString stringWithFormat:YTLPLocalizedString(@"✅ Added: %@"), displayName]);
                     } else {
                         // Show "Adding..." toast and fetch title in background
-                        if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"✅ Added to queue")]];
+                        YTLPShowToast(YTLPLocalizedString(@"✅ Added to queue"));
                         
                         // Fetch title from YouTube API and update the stored item
                         NSString *capturedVideoId = [resolvedVideoId copy];
@@ -2038,19 +2056,29 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
                         });
                     }
                 } else {
-                    Class HUD = objc_getClass("GOOHUDManagerInternal");
-                    Class HUDMsg = objc_getClass("YTHUDMessage");
                     BOOL diag = YTLP_DiagnosticsEnabled();
                     if (diag) ytlp_copyMenuDebugToPasteboard(renderers, entry, fromView);
                     NSString *failText = diag ? YTLPLocalizedString(@"❌ Could not determine the video (menu data copied to clipboard)") : YTLPLocalizedString(@"❌ Could not determine the video");
-                    if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:failText]];
+                    YTLPShowToast(failText);
                 }
             };
 
-            if (!ytlp_setActionHandler(action, newHandler)) {
-                id replacement = ytlp_makeReplacementAction(action, newHandler);
-                if (replacement && queueIndex < actions.count) {
-                    actions[queueIndex] = replacement;
+            BOOL handled = NO;
+            if (separateItem) {
+                id localAction = ytlp_makeReplacementAction(action, YTLPLocalizedString(@"Add to Local Queue"), newHandler);
+                if (localAction) {
+                    NSUInteger insertAt = nativeFound ? MIN(queueIndex + 1, actions.count) : 0;
+                    [actions insertObject:localAction atIndex:insertAt];
+                    handled = YES;
+                }
+            }
+            // Normal mode (or the separate entry could not be built): replace the native handler
+            if (!handled && nativeFound) {
+                if (!ytlp_setActionHandler(action, newHandler)) {
+                    id replacement = ytlp_makeReplacementAction(action, nil, newHandler);
+                    if (replacement && queueIndex < actions.count) {
+                        actions[queueIndex] = replacement;
+                    }
                 }
             }
         }
@@ -2737,18 +2765,16 @@ static void ytlp_addToQueueTapped(id self, SEL _cmd, id sender) {
     NSString *title = nil;
     ytlp_extractVideoInfo(playerVC, &videoId, &title);
     
-    Class HUD = objc_getClass("GOOHUDManagerInternal");
-    Class HUDMsg = objc_getClass("YTHUDMessage");
     if (videoId.length > 0) {
         [[YTLPLocalQueueManager shared] addVideoId:videoId title:title];
         
         if (title.length > 0) {
             NSString *displayName = title;
             if (displayName.length > 35) displayName = [[displayName substringToIndex:32] stringByAppendingString:@"..."];
-            if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:[NSString stringWithFormat:YTLPLocalizedString(@"✅ Added: %@"), displayName]]];
+            YTLPShowToast([NSString stringWithFormat:YTLPLocalizedString(@"✅ Added: %@"), displayName]);
         } else {
             // Show simple toast and fetch title in background
-            if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"✅ Added to queue")]];
+            YTLPShowToast(YTLPLocalizedString(@"✅ Added to queue"));
             
             NSString *capturedVideoId = [videoId copy];
             ytlp_fetchTitleForVideoId(capturedVideoId, ^(NSString *fetchedTitle) {
@@ -2758,7 +2784,7 @@ static void ytlp_addToQueueTapped(id self, SEL _cmd, id sender) {
             });
         }
     } else {
-        if (HUD && HUDMsg) [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"❌ Could not add video")]];
+        YTLPShowToast(YTLPLocalizedString(@"❌ Could not add video"));
     }
 }
 
@@ -2776,13 +2802,11 @@ static void ytlp_nextFromQueueTapped(id self, SEL _cmd, id sender) {
     NSLog(@"[YTLocalQueue] Next button tapped");
     #endif
 
-    Class HUD = objc_getClass("GOOHUDManagerInternal");
-    Class HUDMsg = objc_getClass("YTHUDMessage");
 
     // Check if queue is empty
     if ([[YTLPLocalQueueManager shared] isEmpty]) {
-        if (HUD && HUDMsg) {
-            [[HUD sharedInstance] showMessageMainThread:[HUDMsg messageWithText:YTLPLocalizedString(@"Queue is empty")]];
+        {
+            YTLPShowToast(YTLPLocalizedString(@"Queue is empty"));
         }
         return;
     }
@@ -2826,6 +2850,7 @@ static void ytlp_overlayDidPressNext(id self, SEL _cmd, id sender) {
 
 // Installation function
 __attribute__((constructor)) static void YTLP_InstallTweakHooks(void) {
+    YTLPTopBarButtonStart();   // round "Liquid Glass" queue button in the top bar (see YTLPTopBarButton.m)
     dispatch_async(dispatch_get_main_queue(), ^{
         __block int attemptsRemaining = 20; // ~10s max with 0.5s intervals
         __block void (^ __weak weakTryInstall)(void);

@@ -21,6 +21,8 @@ The tweak does not use Cydia Substrate. It relies entirely on method swizzling i
 
 The tweak replaces the handler of the native "Add to queue" action (formerly "Play next in queue"), extracts the video identifier from the tapped item and stores it in the local queue. Action names are matched against a list of titles in many languages.
 
+Replacing the native action has one downside: while you control a TV (e.g. via Cast), the native action adds videos to the TV's queue, but the tweak intercepts it and adds them to the local queue. Turn on **Separate menu item for the local queue** in that case. The native action is left untouched and a separate "Add to Local Queue" entry appears next to it.
+
 ### Auto advance
 
 The tweak hooks into YouTube's native autonav/autoplay mechanism:
@@ -48,10 +50,20 @@ make package THEOS_PACKAGE_SCHEME=rootless
 
 - **Auto advance**: plays the next item from the queue when a video ends
 - **Show Play Next button** / **Show Queue button**: buttons in the player overlay
+- **Show Queue button in the top bar**: a round Liquid Glass button next to YouTube's own buttons (chat, notifications, search) that opens the local queue
+- **Separate menu item for the local queue**: keeps YouTube's own queue action (e.g. for controlling a TV) and adds a separate "Add to Local Queue" entry next to it
 - **Open Local Queue**: view and manage the queue
 - **Clear Local Queue**: removes all items
 
 ## Changelog
+
+### 0.0.5
+- New: a local queue button in the top bar, to the left of the native buttons. It uses the Liquid Glass effect (`UIGlassEffect`, iOS 26+), falls back to a system blur on older versions, and follows the light/dark appearance. Its position is detected from the bar's geometry, so it does not depend on YouTube class names. It can be turned off in the settings.
+
+### 0.0.4
+- New: the "Separate menu item for the local queue" option. It keeps YouTube's own queue action (which works e.g. when controlling a TV) and adds a separate "Add to Local Queue" entry next to it. In this mode the tweak also no longer depends on the label of the native action.
+- Fix: the toast (e.g. "Added to queue") had the opposite theme of the device: light in dark mode and the other way round. The tweak now shows its own toast whose colors follow the light/dark appearance. When there is no window to show it in, YouTube's own toast is used.
+- Makefile: the version number update now also works on Linux (GitHub Actions), and `BASE_VERSION` is set to 0.0.4.
 
 ### 0.0.3
 - Fix: "Add to queue" opened the YouTube Premium ad, because newer YouTube renamed the native action.

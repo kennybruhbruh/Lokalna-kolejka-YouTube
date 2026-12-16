@@ -6,7 +6,7 @@ ARCHS := arm64
 
 # Build number tracking - must be before include
 BUILD_NUMBER_FILE := .build_number
-BASE_VERSION := 0.0.1
+BASE_VERSION := 0.0.5
 
 # Load local environment variables from .env.local if it exists
 # Set SIDELOAD_PATH in .env.local to enable copying dylib after build
@@ -31,8 +31,8 @@ update-build-number:
 	@BUILD_NUMBER=$$(($$(grep BUILD_NUMBER $(BUILD_NUMBER_FILE) | cut -d' ' -f3 || echo 0) + 1)); \
 	echo "BUILD_NUMBER := $$BUILD_NUMBER" > $(BUILD_NUMBER_FILE); \
 	echo "Build number: $$BUILD_NUMBER"; \
-	sed -i '' "s/^Version: .*/Version: $(BASE_VERSION)+build$$BUILD_NUMBER/" control; \
-	sed -i '' "s/static NSString \*const kYTLPVersion = @\"[^\"]*\";/static NSString *const kYTLPVersion = @\"$(BASE_VERSION)+build$$BUILD_NUMBER\";/" Settings.xm
+	sed -i.bak "s/^Version: .*/Version: $(BASE_VERSION)+build$$BUILD_NUMBER/" control; rm -f control.bak; \
+	sed -i.bak "s/static NSString \*const kYTLPVersion = @\"[^\"]*\";/static NSString *const kYTLPVersion = @\"$(BASE_VERSION)+build$$BUILD_NUMBER\";/" Settings.xm; rm -f Settings.xm.bak
 
 # Build a single dlopen-friendly dylib (no Substrate), containing both settings and tweak logic
 LIBRARY_NAME := YTLocalQueue
@@ -46,7 +46,9 @@ $(LIBRARY_NAME)_FILES := \
     Tweak.xm \
     LocalQueueManager.m \
     LocalQueueViewController.m \
-    YTLPLocalization.m
+    YTLPLocalization.m \
+    YTLPToast.m \
+    YTLPTopBarButton.m
 
 $(LIBRARY_NAME)_CFLAGS := \
     -fobjc-arc \

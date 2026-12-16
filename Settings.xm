@@ -6,10 +6,11 @@
 
 #import "LocalQueueManager.h"
 #import "YTLPLocalization.h"
+#import "YTLPToast.h"
 #import "LocalQueueViewController.h"
 
 static const NSInteger YTLocalQueueSection = 931; // unique tweak section id
-static NSString *const kYTLPVersion = @"0.0.3";
+static NSString *const kYTLPVersion = @"0.0.5+build1";
 
 static BOOL YTLP_AutoAdvanceEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_queue_auto_advance_enabled"];
@@ -84,6 +85,38 @@ static NSArray *ytlp_buildSectionItems(void) {
     );
     if (showQueue) [items addObject:showQueue];
 
+    // Round queue button next to YouTube's buttons in the top bar
+    NSUserDefaults *topBarDefaults = [NSUserDefaults standardUserDefaults];
+    BOOL topBarOn = ([topBarDefaults objectForKey:@"ytlp_show_topbar_button"] == nil) ? YES : [topBarDefaults boolForKey:@"ytlp_show_topbar_button"];
+    id topBarToggle = ((id (*)(id, SEL, id, id, id, BOOL, BOOL(^)(id, BOOL), NSInteger))objc_msgSend)(
+        SectionItemClass, selSwitch,
+        YTLPLocalizedString(@"Show Queue button in the top bar"),
+        YTLPLocalizedString(@"Show a button that opens the local queue next to YouTube's buttons in the top bar"),
+        nil,
+        topBarOn,
+        ^BOOL(id cell, BOOL enabled) {
+            [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"ytlp_show_topbar_button"];
+            return YES;
+        },
+        0
+    );
+    if (topBarToggle) [items addObject:topBarToggle];
+
+    // Keep YouTube's native "Add to queue" (TV / cast queue) and add a separate local-queue entry
+    id separateToggle = ((id (*)(id, SEL, id, id, id, BOOL, BOOL(^)(id, BOOL), NSInteger))objc_msgSend)(
+        SectionItemClass, selSwitch,
+        YTLPLocalizedString(@"Separate menu item for the local queue"),
+        YTLPLocalizedString(@"Keep YouTube's own queue action (e.g. when controlling a TV) and add a separate entry for the local queue to the video menu"),
+        nil,
+        [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_separate_menu_item"],
+        ^BOOL(id cell, BOOL enabled) {
+            [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"ytlp_separate_menu_item"];
+            return YES;
+        },
+        0
+    );
+    if (separateToggle) [items addObject:separateToggle];
+
     // Diagnostics toggle (copies menu data to the clipboard when a video can't be resolved)
     id diagToggle = ((id (*)(id, SEL, id, id, id, BOOL, BOOL(^)(id, BOOL), NSInteger))objc_msgSend)(
         SectionItemClass, selSwitch,
@@ -130,18 +163,9 @@ static NSArray *ytlp_buildSectionItems(void) {
             NSInteger count = [[YTLPLocalQueueManager shared] allItems].count;
             [[YTLPLocalQueueManager shared] clear];
             // Show confirmation toast
-            Class HUD = objc_getClass("GOOHUDManagerInternal");
-            Class HUDMsg = objc_getClass("YTHUDMessage");
-            if (HUD && HUDMsg) {
-                NSString *message = (count > 0) 
-                    ? [NSString stringWithFormat:YTLPLocalizedString(@"Removed from queue: %ld"), (long)count]
-                    : YTLPLocalizedString(@"Queue is empty");
-                id hudInstance = ((id (*)(id, SEL))objc_msgSend)(HUD, sel_getUid("sharedInstance"));
-                id hudMsg = ((id (*)(id, SEL, id))objc_msgSend)(HUDMsg, sel_getUid("messageWithText:"), message);
-                if (hudInstance && hudMsg) {
-                    ((void (*)(id, SEL, id))objc_msgSend)(hudInstance, sel_getUid("showMessageMainThread:"), hudMsg);
-                }
-            }
+            YTLPShowToast((count > 0)
+                ? [NSString stringWithFormat:YTLPLocalizedString(@"Removed from queue: %ld"), (long)count]
+                : YTLPLocalizedString(@"Queue is empty"));
             return YES;
         }
     );
