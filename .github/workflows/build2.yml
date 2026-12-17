@@ -1,6 +1,8 @@
 name: Build YTLocalQueue (dylib + deb)
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 env:
@@ -34,6 +36,9 @@ jobs:
 
       - name: Get YouTube headers
         run: git clone https://github.com/PoomSmart/YouTubeHeader.git ${{ github.workspace }}/Headers/YouTubeHeader
+
+      - name: Check translations (non-fatal)
+        run: python3 tools/translations.py check || true
 
       - name: Fix Makefile for Linux
         run: sed -i "s/sed -i ''/sed -i/g" Makefile
