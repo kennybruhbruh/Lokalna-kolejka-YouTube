@@ -8,6 +8,8 @@
 "Show the Play Next button in the video player overlay" = "Show the Play Next button in the video player overlay";
 "Show Queue button" = "Show Queue button";
 "Show the Queue button in the video player overlay" = "Show the Queue button in the video player overlay";
+"Show Queue button in the top bar" = "Show Queue button in the top bar";
+"Show a button that opens the local queue next to YouTube's buttons in the top bar" = "Show a button that opens the local queue next to YouTube's buttons in the top bar";
 "Diagnostics: copy menu data on error" = "Diagnostics: copy menu data on error";
 "When a video can't be determined while adding to the queue, copy the menu data to the clipboard (for bug reports)" = "When a video can't be determined while adding to the queue, copy the menu data to the clipboard (for bug reports)";
 "Open Local Queue" = "Open Local Queue";
@@ -30,6 +32,7 @@
 "✅ Added to queue" = "✅ Added to queue";
 "❌ Could not determine the video (menu data copied to clipboard)" = "❌ Could not determine the video (menu data copied to clipboard)";
 "❌ Could not determine the video" = "❌ Could not determine the video";
+"Could not add the local queue item to the menu" = "Could not add the local queue item to the menu";
 "Next from queue" = "Next from queue";
 "❌ Could not add video" = "❌ Could not add video";
 
@@ -40,3 +43,6 @@
 "Loading..." = "Loading...";
 "Playing now" = "Playing now";
 "Video %@" = "Video %@";
+
+/* ---- YTLPTopBarButton.m ---- */
+"Top bar layout data copied to the clipboard" = "Top bar layout data copied to the clipboard";
