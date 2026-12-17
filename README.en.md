@@ -19,9 +19,7 @@ The tweak does not use Cydia Substrate. It relies entirely on method swizzling i
 
 ### Adding to the queue
 
-The tweak replaces the handler of the native "Add to queue" action (formerly "Play next in queue"), extracts the video identifier from the tapped item and stores it in the local queue. Action names are matched against a list of titles in many languages.
-
-Replacing the native action has one downside: while you control a TV (e.g. via Cast), the native action adds videos to the TV's queue, but the tweak intercepts it and adds them to the local queue. Turn on **Separate menu item for the local queue** in that case. The native action is left untouched and a separate "Add to Local Queue" entry appears next to it.
+The tweak adds its own **"Add to Local Queue"** entry to the video menu (the "..." button), right below the native "Add to queue" action. YouTube's own action is left completely untouched and works as usual, e.g. while controlling a TV (Cast), where it adds videos to the TV's queue. The video identifier is read from the menu's own data; when that is not possible the tweak tries to work it out from the tapped item. The labels of the native action (matched against a list of titles in many languages) are only used to pick the place where the new entry appears.
 
 ### Auto advance
 
@@ -51,13 +49,15 @@ make package THEOS_PACKAGE_SCHEME=rootless
 - **Auto advance**: plays the next item from the queue when a video ends
 - **Show Play Next button** / **Show Queue button**: buttons in the player overlay
 - **Show Queue button in the top bar**: a round Liquid Glass button next to YouTube's own buttons (chat, notifications, search) that opens the local queue
-- **Separate menu item for the local queue**: keeps YouTube's own queue action (e.g. for controlling a TV) and adds a separate "Add to Local Queue" entry next to it
 - **Open Local Queue**: view and manage the queue
 - **Clear Local Queue**: removes all items
 
 ## Changelog
 
 ### 0.0.5
+- Change: the tweak no longer replaces the native "Add to queue" action. It always adds a separate "Add to Local Queue" entry and YouTube's own code stays untouched (it keeps working e.g. on a TV). The "Separate menu item for the local queue" toggle was removed because this is now the only mode.
+- Fix: the top bar button now imitates the style of the native buttons. With Liquid Glass it is glass; with an older header (no glass) it is a plain icon with the size of the native icons. Its position comes from the distance between the buttons' centers, and when switching tabs or leaving a video the button is no longer torn down and created again (it does not disappear and reappear).
+- New: with "Diagnostics" on, a long press on the top bar button copies the bar's layout data to the clipboard.
 - New: a local queue button in the top bar, to the left of the native buttons. It uses the Liquid Glass effect (`UIGlassEffect`, iOS 26+), falls back to a system blur on older versions, and follows the light/dark appearance. Its position is detected from the bar's geometry, so it does not depend on YouTube class names. It can be turned off in the settings.
 
 ### 0.0.4

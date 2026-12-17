@@ -8,12 +8,21 @@
 #import <objc/runtime.h>
 
 // The button is placed purely by geometry: the row of YouTube's own round buttons at the top of the
-// screen is detected from the live view hierarchy, so no YouTube class names are needed. That keeps it
-// working across YouTube versions, but it also means the placement can only be verified on a device.
+// screen is detected from the live view hierarchy, so no YouTube class names are needed. Its look copies
+// the native buttons: Liquid Glass when the native buttons sit on glass, a plain icon when they do not
+// (older YouTube versions). That keeps it working across YouTube versions, but it also means the
+// placement can only be verified on a device; long-press the button with "Diagnostics" on to copy the
+// layout data.
 
 static const NSInteger kYTLPTopBarTag = 0x59544C51;   // "YTLQ"
 static const CGFloat kYTLPTopZoneMaxY = 170.0;         // the header lives in the top part of the window
 static const NSUInteger kYTLPScanBudget = 2500;        // max views visited per scan
+
+typedef NS_ENUM(NSInteger, YTLPBarStyle) {
+    YTLPBarStyleGlass,   // Liquid Glass (iOS 26+), native buttons sit on glass
+    YTLPBarStyleBlur,    // native buttons sit on a background but UIGlassEffect is not available
+    YTLPBarStylePlain,   // native buttons are plain icons (older YouTube header)
+};
 
 #pragma mark - Settings
 
@@ -78,7 +87,8 @@ static void ytlp_collectCandidates(UIView *view, UIWindow *window, NSMutableArra
     }
 }
 
-// Finds the row of YouTube's round header buttons. Returns @{view, gap, size} for its leftmost button.
+// Finds the row of YouTube's round header buttons.
+// Returns @{view (leftmost button), pitch (distance between the centers of neighbours), size}.
 static NSDictionary *ytlp_findNavRow(UIWindow *window) {
     NSMutableArray<UIView *> *candidates = [NSMutableArray array];
     NSUInteger budget = kYTLPScanBudget;
@@ -122,25 +132,100 @@ static NSDictionary *ytlp_findNavRow(UIWindow *window) {
     if (CGRectGetMaxX(last) < width * 0.8) return nil;
     if (best.count == 1 && CGRectGetMidX(first) < width * 0.85) return nil;
 
-    CGFloat gap = 4.0;
+    CGFloat size = MIN(48.0, MAX(36.0, CGRectGetHeight(first)));
+    // Center-to-center distance: right for glass circles (size + gap) and for plain icons whose hit areas touch
+    CGFloat pitch = size + 4.0;
     if (best.count >= 2) {
         CGRect second = [best[1][@"rect"] CGRectValue];
-        gap = MIN(12.0, MAX(2.0, CGRectGetMinX(second) - CGRectGetMaxX(first)));
+        pitch = MIN(60.0, MAX(36.0, CGRectGetMidX(second) - CGRectGetMidX(first)));
     }
-    CGFloat size = MIN(48.0, MAX(36.0, CGRectGetHeight(first)));
-    return @{@"view": best.firstObject[@"view"], @"gap": @(gap), @"size": @(size)};
+    return @{@"view": best.firstObject[@"view"], @"pitch": @(pitch), @"size": @(size)};
 }
 
-static void ytlp_dumpTopZone(UIView *view, UIWindow *window, int depth, NSMutableString *out, NSUInteger *lines) {
-    if (*lines > 260) return;
+#pragma mark - Native style detection
+
+static BOOL ytlp_glassAvailable(void) {
+    Class glassClass = NSClassFromString(@"UIGlassEffect");
+    return glassClass && [glassClass respondsToSelector:sel_getUid("effectWithStyle:")];
+}
+
+// Does this view (or something close below it) draw a glass / blur / round filled background?
+static BOOL ytlp_looksGlassy(UIView *view, int depth) {
+    if (depth > 4) return NO;
+    NSString *name = NSStringFromClass([view class]);
+    if ([view isKindOfClass:[UIVisualEffectView class]] || [name containsString:@"Glass"]
+        || [name containsString:@"VisualEffect"] || [name containsString:@"Blur"]) {
+        return YES;
+    }
+    CGFloat w = CGRectGetWidth(view.bounds);
+    if (w > 20.0 && view.layer.cornerRadius >= w * 0.4) {
+        CGColorRef bg = view.layer.backgroundColor;
+        if ((bg && CGColorGetAlpha(bg) > 0.03) || view.layer.borderWidth > 0.1) return YES;
+    }
+    for (UIView *sub in view.subviews) {
+        if (sub.tag != kYTLPTopBarTag && ytlp_looksGlassy(sub, depth + 1)) return YES;
+    }
+    return NO;
+}
+
+static BOOL ytlp_framesOverlap(CGRect a, CGRect b) {
+    CGRect i = CGRectIntersection(a, b);
+    return !CGRectIsNull(i) && CGRectGetWidth(i) > 1.0 && CGRectGetHeight(i) > 1.0;
+}
+
+static YTLPBarStyle ytlp_styleForAnchor(UIView *anchor) {
+    BOOL glassy = ytlp_looksGlassy(anchor, 0);
+    if (!glassy && anchor.superview) {
+        // The background can be a sibling that sits behind the button
+        for (UIView *sibling in anchor.superview.subviews) {
+            if (sibling == anchor || sibling.tag == kYTLPTopBarTag) continue;
+            if (ytlp_framesOverlap(sibling.frame, anchor.frame) && ytlp_looksGlassy(sibling, 1)) { glassy = YES; break; }
+        }
+    }
+    if (!glassy) return YTLPBarStylePlain;
+    return ytlp_glassAvailable() ? YTLPBarStyleGlass : YTLPBarStyleBlur;
+}
+
+static NSString *ytlp_styleName(YTLPBarStyle style) {
+    switch (style) {
+        case YTLPBarStyleGlass: return @"glass";
+        case YTLPBarStyleBlur: return @"blur";
+        default: return @"plain";
+    }
+}
+
+#pragma mark - Diagnostics
+
+static void ytlp_dumpView(UIView *view, UIWindow *window, CGFloat maxY, int depth, int maxDepth, NSMutableString *out, NSUInteger *lines) {
+    if (*lines > 300 || depth > maxDepth) return;
     CGRect r = [view convertRect:view.bounds toView:window];
-    if (CGRectGetMinY(r) > kYTLPTopZoneMaxY + 20.0 || CGRectGetMaxY(r) < 0.0) return;
+    if (CGRectGetMinY(r) > maxY || CGRectGetMaxY(r) < 0.0) return;
     (*lines)++;
-    [out appendFormat:@"%*s%@ x=%.0f y=%.0f w=%.0f h=%.0f a=%.2f%@%@\n", depth * 2, "", NSStringFromClass([view class]),
+    CGColorRef bg = view.layer.backgroundColor;
+    [out appendFormat:@"%*s%@ x=%.0f y=%.0f w=%.0f h=%.0f a=%.2f r=%.0f bg=%.2f bw=%.1f%@%@\n", depth * 2, "",
+        NSStringFromClass([view class]),
         CGRectGetMinX(r), CGRectGetMinY(r), CGRectGetWidth(r), CGRectGetHeight(r), view.alpha,
+        view.layer.cornerRadius, bg ? CGColorGetAlpha(bg) : 0.0, view.layer.borderWidth,
         view.hidden ? @" hidden" : @"", view.userInteractionEnabled ? @" ui" : @""];
     if (view.hidden) return;
-    for (UIView *sub in view.subviews) ytlp_dumpTopZone(sub, window, depth + 1, out, lines);
+    for (UIView *sub in view.subviews) ytlp_dumpView(sub, window, maxY, depth + 1, maxDepth, out, lines);
+}
+
+static void ytlp_copyLayoutDump(UIWindow *window, UIView *anchor, YTLPBarStyle style, CGFloat pitch, CGFloat size, NSString *reason) {
+    NSMutableString *dump = [NSMutableString stringWithFormat:@"YTLocalQueue top bar debug (%@)\nwindow %.0fx%.0f\n",
+        reason, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
+    if (anchor) {
+        [dump appendFormat:@"anchor=%@ style=%@ pitch=%.1f size=%.1f glassAvailable=%d\n",
+            NSStringFromClass([anchor class]), ytlp_styleName(style), pitch, size, ytlp_glassAvailable()];
+        [dump appendString:@"--- anchor subtree ---\n"];
+        NSUInteger anchorLines = 0;
+        ytlp_dumpView(anchor, window, 10000.0, 0, 5, dump, &anchorLines);
+    }
+    [dump appendString:@"--- top zone ---\n"];
+    NSUInteger lines = 0;
+    ytlp_dumpView(window, window, kYTLPTopZoneMaxY + 20.0, 0, 12, dump, &lines);
+    [UIPasteboard generalPasteboard].string = dump;
+    YTLPShowToast(YTLPLocalizedString(@"Top bar layout data copied to the clipboard"));
 }
 
 #pragma mark - Button
@@ -149,70 +234,87 @@ static void ytlp_dumpTopZone(UIView *view, UIWindow *window, int depth, NSMutabl
 + (instancetype)shared;
 - (void)start;
 - (void)tapped;
+- (void)longPressed:(UILongPressGestureRecognizer *)gesture;
 @end
 
-static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
-    UIVisualEffect *effect = nil;
-    BOOL glass = NO;
+static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id target) {
+    UIView *container = nil;
 
-    // Liquid Glass (iOS 26+). Looked up at runtime: the build SDK predates it.
-    Class glassClass = NSClassFromString(@"UIGlassEffect");
-    SEL glassSel = sel_getUid("effectWithStyle:");
-    if (glassClass && [glassClass respondsToSelector:glassSel]) {
-        id candidate = ((id (*)(id, SEL, NSInteger))objc_msgSend)(glassClass, glassSel, 0);   // 0 = regular
-        if ([candidate isKindOfClass:[UIVisualEffect class]]) {
-            @try { [candidate setValue:@YES forKey:@"interactive"]; } @catch (__unused NSException *e) {}
-            effect = candidate;
-            glass = YES;
+    if (style == YTLPBarStylePlain) {
+        // Same as the native icons: no background at all
+        container = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, size, size)];
+        container.backgroundColor = [UIColor clearColor];
+    } else {
+        UIVisualEffect *effect = nil;
+        BOOL glass = NO;
+        if (style == YTLPBarStyleGlass) {
+            // Liquid Glass (iOS 26+). Looked up at runtime: the build SDK predates it.
+            id candidate = ((id (*)(id, SEL, NSInteger))objc_msgSend)(NSClassFromString(@"UIGlassEffect"), sel_getUid("effectWithStyle:"), 0);   // 0 = regular
+            if ([candidate isKindOfClass:[UIVisualEffect class]]) {
+                @try { [candidate setValue:@YES forKey:@"interactive"]; } @catch (__unused NSException *e) {}
+                effect = candidate;
+                glass = YES;
+            }
         }
-    }
-    if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
+        if (!effect) effect = [UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterial];
 
-    UIVisualEffectView *container = [[UIVisualEffectView alloc] initWithEffect:effect];
+        UIVisualEffectView *effectView = [[UIVisualEffectView alloc] initWithEffect:effect];
+        effectView.frame = CGRectMake(0.0, 0.0, size, size);
+
+        BOOL capsule = NO;
+        Class cornerClass = NSClassFromString(@"UICornerConfiguration");
+        SEL capsuleSel = sel_getUid("capsuleConfiguration");
+        if (glass && cornerClass && [cornerClass respondsToSelector:capsuleSel]) {
+            id configuration = ((id (*)(id, SEL))objc_msgSend)(cornerClass, capsuleSel);
+            @try { [effectView setValue:configuration forKey:@"cornerConfiguration"]; capsule = (configuration != nil); } @catch (__unused NSException *e) {}
+        }
+        if (!capsule) {
+            effectView.layer.cornerRadius = size / 2.0;
+            effectView.layer.cornerCurve = kCACornerCurveContinuous;
+            effectView.clipsToBounds = YES;
+        }
+        if (!glass) {
+            // Without glass: a hairline rim that adapts to light/dark
+            effectView.layer.borderWidth = 0.5;
+            effectView.layer.borderColor = [UIColor separatorColor].CGColor;
+        }
+        container = effectView;
+    }
     container.tag = kYTLPTopBarTag;
-    container.frame = CGRectMake(0.0, 0.0, size, size);
 
-    BOOL capsule = NO;
-    Class cornerClass = NSClassFromString(@"UICornerConfiguration");
-    SEL capsuleSel = sel_getUid("capsuleConfiguration");
-    if (glass && cornerClass && [cornerClass respondsToSelector:capsuleSel]) {
-        id configuration = ((id (*)(id, SEL))objc_msgSend)(cornerClass, capsuleSel);
-        @try { [container setValue:configuration forKey:@"cornerConfiguration"]; capsule = (configuration != nil); } @catch (__unused NSException *e) {}
-    }
-    if (!capsule) {
-        container.layer.cornerRadius = size / 2.0;
-        container.layer.cornerCurve = kCACornerCurveContinuous;
-        container.clipsToBounds = YES;
-    }
-    if (!glass) {
-        // Without glass: a hairline rim that adapts to light/dark, like the native buttons
-        container.layer.borderWidth = 0.5;
-        container.layer.borderColor = [UIColor separatorColor].CGColor;
-    }
-
+    UIView *contentHost = [container isKindOfClass:[UIVisualEffectView class]] ? ((UIVisualEffectView *)container).contentView : container;
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    button.frame = container.contentView.bounds;
+    button.frame = contentHost.bounds;
     button.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     button.tintColor = [UIColor labelColor];   // follows the light/dark appearance
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:19.0 weight:UIImageSymbolWeightMedium];
+    // Plain icons are drawn like the native ones (thin, about 22pt); glass buttons use a slightly heavier glyph
+    CGFloat pointSize = (style == YTLPBarStylePlain) ? 21.0 : 19.0;
+    UIImageSymbolWeight weight = (style == YTLPBarStylePlain) ? UIImageSymbolWeightRegular : UIImageSymbolWeightMedium;
+    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:weight];
     UIImage *icon = [UIImage systemImageNamed:@"text.line.first.and.arrowtriangle.forward" withConfiguration:config];
     if (!icon) icon = [UIImage systemImageNamed:@"list.bullet" withConfiguration:config];
     [button setImage:icon forState:UIControlStateNormal];
     button.accessibilityLabel = YTLPLocalizedString(@"Local Queue");
     [button addTarget:target action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
-    [container.contentView addSubview:button];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:target action:@selector(longPressed:)];
+    longPress.minimumPressDuration = 0.8;
+    [button addGestureRecognizer:longPress];
+    [contentHost addSubview:button];
     return container;
 }
 
 @implementation YTLPTopBarController {
     UIView *_container;
     __weak UIView *_anchor;
-    CGFloat _gap;
+    YTLPBarStyle _style;
+    CGFloat _pitch;
     CGFloat _size;
     CFTimeInterval _lastScan;
+    CFTimeInterval _lastFound;
     CFTimeInterval _failingSince;
     BOOL _started;
     BOOL _dumped;
+    BOOL _everShown;
 }
 
 + (instancetype)shared {
@@ -253,25 +355,28 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
     [top presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)reportFailureIfNeeded:(UIWindow *)window {
+// Diagnostics: a long press on the button copies the layout data (works whenever the button is visible)
+- (void)longPressed:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan || !ytlp_diagnosticsOn()) return;
+    UIWindow *window = ytlp_activeWindow();
+    if (!window) return;
+    ytlp_copyLayoutDump(window, _anchor, _style, _pitch, _size, @"long press");
+}
+
+- (void)noteFailure:(UIWindow *)window {
     CFTimeInterval now = CACurrentMediaTime();
     if (_failingSince == 0) _failingSince = now;
     // Diagnostics: if the header row can't be found for a while, copy the top of the view tree once
     if (_dumped || !ytlp_diagnosticsOn() || now - _failingSince < 8.0) return;
     _dumped = YES;
-    NSMutableString *dump = [NSMutableString stringWithFormat:@"YTLocalQueue top bar debug (window %.0fx%.0f)\n",
-        CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
-    NSUInteger lines = 0;
-    ytlp_dumpTopZone(window, window, 0, dump, &lines);
-    [UIPasteboard generalPasteboard].string = dump;
-    YTLPShowToast(YTLPLocalizedString(@"Top bar layout data copied to the clipboard"));
+    ytlp_copyLayoutDump(window, nil, _style, _pitch, _size, @"header row not found");
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (!ytlp_topBarEnabled()) { [self detach]; return; }
 
     UIWindow *window = ytlp_activeWindow();
-    if (!window) { [self detach]; return; }
+    if (!window) { _container.hidden = YES; return; }
     // Something is presented over the app (sheet, queue, ...): the header is not reachable
     if (window.rootViewController.presentedViewController) { _container.hidden = YES; return; }
     // Landscape on iPhone: a different header (or none), keep out of the way
@@ -286,27 +391,43 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
         _lastScan = now;
         NSDictionary *found = ytlp_findNavRow(window);
         if (!found) {
-            [self detach];
-            [self reportFailureIfNeeded:window];
+            // The header is briefly gone while tabs / the player change: keep the button (hidden) for a while
+            // instead of tearing it down, so it does not flicker or fade in again
+            if (_container && now - _lastFound < 2.0) {
+                _container.hidden = YES;
+            } else {
+                [self detach];
+            }
+            [self noteFailure:window];
             return;
         }
+        _lastFound = now;
         _failingSince = 0;
         anchor = found[@"view"];
         _anchor = anchor;
-        _gap = [found[@"gap"] doubleValue];
+        _pitch = [found[@"pitch"] doubleValue];
         _size = [found[@"size"] doubleValue];
+
+        YTLPBarStyle style = ytlp_styleForAnchor(anchor);
+        if (_container && style != _style) {            // the native look changed: rebuild in the new look
+            [_container removeFromSuperview];
+            _container = nil;
+        }
+        _style = style;
     }
     [self placeNextToAnchor:anchor inWindow:window];
 }
 
 - (void)placeNextToAnchor:(UIView *)anchor inWindow:(UIWindow *)window {
     CGRect anchorRect = [anchor convertRect:anchor.bounds toView:window];
-    CGRect target = CGRectMake(CGRectGetMinX(anchorRect) - _gap - _size,
+    // One step to the left of the first native button, same step as between the native buttons
+    CGFloat centerX = CGRectGetMidX(anchorRect) - _pitch;
+    CGRect target = CGRectMake(centerX - _size / 2.0,
                                CGRectGetMinY(anchorRect) + (CGRectGetHeight(anchorRect) - _size) / 2.0,
                                _size, _size);
 
     // Not enough room left of the buttons (the logo / a title lives there): do not draw over it
-    if (CGRectGetMinX(target) < 120.0) { [self detach]; return; }
+    if (CGRectGetMinX(target) < 120.0) { _container.hidden = YES; return; }
 
     // Host: the closest ancestor of the buttons that is big enough to contain our button. Living inside the
     // header's own view tree makes it move and hide together with the header.
@@ -319,12 +440,12 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
             CGRect cr = [candidate convertRect:candidate.bounds toView:window];
             if (CGRectContainsRect(CGRectInset(cr, -1.0, -1.0), target)) { host = candidate; break; }
         }
-        if (!host) { [self detach]; return; }
+        if (!host) { _container.hidden = YES; return; }
     }
 
     BOOL created = NO;
     if (!_container) {
-        _container = ytlp_makeButtonContainer(_size, self);
+        _container = ytlp_makeButtonContainer(_size, _style, self);
         _container.alpha = 0.0;
         created = YES;
     }
@@ -339,7 +460,7 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
     if (!CGRectEqualToRect(_container.frame, frame)) _container.frame = frame;
     if (_container.layer.cornerRadius > 0.0) _container.layer.cornerRadius = CGRectGetWidth(frame) / 2.0;
 
-    // Follow the visibility of the native buttons (they fade out while scrolling, etc.)
+    // Follow the visibility of the native buttons (they fade out while scrolling, during tab changes, etc.)
     CGFloat alpha = 1.0;
     BOOL hidden = NO;
     for (UIView *v = anchor; v && v != host; v = v.superview) {
@@ -347,8 +468,9 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, id target) {
         if (v.hidden) hidden = YES;
     }
     _container.hidden = hidden;
-    if (created) {
-        [UIView animateWithDuration:0.2 animations:^{ self->_container.alpha = alpha; }];
+    if (created && !_everShown) {
+        _everShown = YES;
+        [UIView animateWithDuration:0.2 animations:^{ self->_container.alpha = alpha; }];   // first appearance only
     } else if (fabs(_container.alpha - alpha) > 0.01) {
         _container.alpha = alpha;
     }

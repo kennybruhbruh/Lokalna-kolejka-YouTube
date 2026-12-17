@@ -102,21 +102,6 @@ static NSArray *ytlp_buildSectionItems(void) {
     );
     if (topBarToggle) [items addObject:topBarToggle];
 
-    // Keep YouTube's native "Add to queue" (TV / cast queue) and add a separate local-queue entry
-    id separateToggle = ((id (*)(id, SEL, id, id, id, BOOL, BOOL(^)(id, BOOL), NSInteger))objc_msgSend)(
-        SectionItemClass, selSwitch,
-        YTLPLocalizedString(@"Separate menu item for the local queue"),
-        YTLPLocalizedString(@"Keep YouTube's own queue action (e.g. when controlling a TV) and add a separate entry for the local queue to the video menu"),
-        nil,
-        [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_separate_menu_item"],
-        ^BOOL(id cell, BOOL enabled) {
-            [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:@"ytlp_separate_menu_item"];
-            return YES;
-        },
-        0
-    );
-    if (separateToggle) [items addObject:separateToggle];
-
     // Diagnostics toggle (copies menu data to the clipboard when a video can't be resolved)
     id diagToggle = ((id (*)(id, SEL, id, id, id, BOOL, BOOL(^)(id, BOOL), NSInteger))objc_msgSend)(
         SectionItemClass, selSwitch,

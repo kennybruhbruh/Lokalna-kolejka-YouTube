@@ -17,9 +17,7 @@ Tweak nie używa Cydia Substrate. Opiera się wyłącznie na swizzlingu metod w 
 
 ### Dodawanie do kolejki
 
-Tweak podmienia handler natywnej akcji „Dodaj do kolejki” (dawniej „Odtwórz jako następny w kolejce”), wyciąga identyfikator filmu z klikniętego elementu i zapisuje go w lokalnej kolejce. Nazwy akcji są dopasowywane do listy tytułów w wielu językach.
-
-Podmiana natywnej akcji ma jedną wadę: podczas sterowania telewizorem (np. przez Cast) natywna akcja dodaje filmy do kolejki na TV, a tweak przechwytuje ją i dodaje do kolejki lokalnej. Włącz wtedy opcję **Osobna pozycja w menu dla lokalnej kolejki**. Natywna akcja zostaje nietknięta, a obok niej pojawia się osobna pozycja „Dodaj do lokalnej kolejki”.
+Tweak dodaje do menu filmu (przycisk „…”) własną pozycję **„Dodaj do lokalnej kolejki”**, zaraz pod natywną akcją „Dodaj do kolejki”. Natywna akcja YouTube zostaje całkowicie nietknięta i działa jak zawsze, np. przy sterowaniu telewizorem (Cast), gdzie dodaje filmy do kolejki na TV. Identyfikator filmu jest odczytywany z danych samego menu; gdy się nie da, tweak próbuje go ustalić z klikniętego elementu. Etykiety natywnej akcji (dopasowywane do listy tytułów w wielu językach) służą tylko do wybrania miejsca, w którym pojawia się nowa pozycja.
 
 ### Automatyczne przechodzenie
 
@@ -49,13 +47,15 @@ make package THEOS_PACKAGE_SCHEME=rootless
 - **Automatyczne przechodzenie dalej**: po zakończeniu filmu odtwarza następny z kolejki
 - **Pokaż przycisk następnego filmu** / **Pokaż przycisk kolejki**: przyciski w nakładce odtwarzacza
 - **Pokaż przycisk kolejki w pasku górnym**: okrągły przycisk w stylu Liquid Glass obok przycisków YouTube (czat, powiadomienia, wyszukiwanie), który otwiera lokalną kolejkę
-- **Osobna pozycja w menu dla lokalnej kolejki**: zostawia natywną akcję kolejki YouTube (np. do sterowania telewizorem) i dodaje obok osobną pozycję „Dodaj do lokalnej kolejki”
 - **Otwórz lokalną kolejkę**: podgląd i zarządzanie kolejką
 - **Wyczyść lokalną kolejkę**: usuwa wszystkie elementy
 
 ## Historia zmian
 
 ### 0.0.5
+- Zmiana: tweak nie podmienia już natywnej akcji „Dodaj do kolejki”. Zawsze dodaje osobną pozycję „Dodaj do lokalnej kolejki”, a kod YouTube pozostaje nietknięty (działa np. na telewizorze). Przełącznik „Osobna pozycja w menu dla lokalnej kolejki” został usunięty, bo ten tryb jest teraz jedynym.
+- Naprawa: przycisk w pasku górnym naśladuje teraz styl natywnych przycisków. Przy Liquid Glass jest szklany, a przy starszym nagłówku (bez szkła) jest zwykłą ikoną o rozmiarze natywnych ikon. Położenie wyznaczane jest z odstępu między środkami przycisków, a przy przejściach między kartami i wyjściu z filmu przycisk nie jest już usuwany i tworzony od nowa (nie znika i nie pojawia się ponownie).
+- Nowość: przy włączonej „Diagnostyce” długie przytrzymanie przycisku w pasku górnym kopiuje do schowka dane układu paska.
 - Nowość: przycisk lokalnej kolejki w pasku górnym, po lewej stronie natywnych przycisków. Używa efektu Liquid Glass (`UIGlassEffect`, iOS 26+), a na starszych systemach rozmycia systemowego, i dopasowuje się do trybu jasnego/ciemnego. Położenie jest wykrywane z geometrii paska, więc nie zależy od nazw klas YouTube. Można go wyłączyć w ustawieniach.
 
 ### 0.0.4

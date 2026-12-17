@@ -1637,37 +1637,6 @@ static BOOL ytlp_isNativeQueueTitle(NSString *title) {
     return NO;
 }
 
-// Set the handler of a YTActionSheetAction without assuming a specific property layout.
-static BOOL ytlp_setActionHandler(id action, void (^handler)(id)) {
-    if (!action || !handler) return NO;
-    id h = [handler copy];
-
-    @try {
-        if ([action respondsToSelector:@selector(setHandler:)]) {
-            ((void (*)(id, SEL, id))objc_msgSend)(action, @selector(setHandler:), h);
-            return YES;
-        }
-    } @catch (__unused NSException *e) {}
-
-    // Direct ivar write (works even when `handler` is read-only)
-    static const char *ivarNames[] = { "_handler", "handler", "_actionHandler", "_tapHandler" };
-    for (size_t i = 0; i < sizeof(ivarNames) / sizeof(ivarNames[0]); i++) {
-        Ivar iv = class_getInstanceVariable([action class], ivarNames[i]);
-        if (!iv) continue;
-        const char *enc = ivar_getTypeEncoding(iv);
-        if (!enc || enc[0] != '@') continue;
-        object_setIvar(action, iv, h);
-        return YES;
-    }
-
-    @try {
-        [action setValue:h forKey:@"handler"];
-        return YES;
-    } @catch (__unused NSException *e) {}
-    return NO;
-}
-
-// Last resort: build a brand-new action that has our handler, reusing title/icon of the native one.
 // Marks an action as ours (the sheet hook ignores identifiers starting with "ytlp_").
 static void ytlp_tagAsOwnAction(id action) {
     static NSString *const identifier = @"ytlp_add_to_local_queue";
@@ -1720,12 +1689,6 @@ static id ytlp_makeReplacementAction(id nativeAction, NSString *titleOverride, v
 // for (queue/playlist/share endpoints all carry its id). They are GPB messages, which the generic
 // object-graph scanner deliberately skips, so read them through -description instead.
 
-// When ON the native "Add to queue" action is left alone (it controls the TV / cast queue) and
-// a separate "Add to Local Queue" entry is added to the video menu instead of replacing it.
-static BOOL YTLP_SeparateMenuItemEnabled(void) {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_separate_menu_item"];
-}
-
 static BOOL YTLP_DiagnosticsEnabled(void) {
     return [[NSUserDefaults standardUserDefaults] boolForKey:@"ytlp_diagnostics_enabled"];
 }
@@ -1736,7 +1699,7 @@ static NSString *ytlp_descriptionOfObject(id obj) {
     return [d isKindOfClass:[NSString class]] ? d : nil;
 }
 
-static BOOL ytlp_looksLikeMenuVideoId(NSString *s) {
+static BOOL ytlp_looksLikeLooseVideoId(NSString *s) {
     if (s.length != 11) return NO;
     BOOL hasLower = [s rangeOfCharacterFromSet:[NSCharacterSet lowercaseLetterCharacterSet]].location != NSNotFound;
     BOOL hasUpper = [s rangeOfCharacterFromSet:[NSCharacterSet uppercaseLetterCharacterSet]].location != NSNotFound;
@@ -1776,7 +1739,7 @@ static NSString *ytlp_videoIdFromMenuRenderers(NSArray *renderers) {
         }
         for (NSTextCheckingResult *m in [quotedRegex matchesInString:desc options:0 range:full]) {
             NSString *vid = [desc substringWithRange:[m rangeAtIndex:1]];
-            if (!ytlp_looksLikeMenuVideoId(vid)) continue;
+            if (!ytlp_looksLikeLooseVideoId(vid)) continue;
             looseVotes[vid] = @([looseVotes[vid] integerValue] + 1);
         }
     }
@@ -1926,12 +1889,11 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
             }
         }
 
-        // Normal mode: replace the handler of the native action.
-        // Separate mode: leave the native action alone (it drives the TV / cast queue) and add our own
-        // entry next to it. In that mode an exact video id in the menu data is enough to know this is a
-        // video menu, so it works even when the native action is missing or has an unknown label.
-        BOOL separateItem = YTLP_SeparateMenuItemEnabled();
-        NSString *earlyExactVideoId = separateItem ? ytlp_videoIdFromMenuRenderers(renderers) : nil;
+        // YouTube's own "Add to queue" action is NEVER modified: it keeps doing what it does (e.g. drives the
+        // TV / cast queue). Our own "Add to Local Queue" entry is added next to it. An exact video id in the
+        // menu data is enough to know this is a video menu, so it also works when the native action is
+        // missing or has a label we do not know.
+        NSString *earlyExactVideoId = ytlp_videoIdFromMenuRenderers(renderers);
         BOOL nativeFound = (queueIndex != NSNotFound && queueIndex < actions.count);
         if (nativeFound || earlyExactVideoId.length > 0) {
             NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
@@ -1943,7 +1905,7 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
 
             NSString *renderersVideoId = ytlp_findVideoIdInRenderers(renderers, currentVideoId);
             // Exact id of the video this menu belongs to (preferred over every heuristic below)
-            NSString *exactVideoId = earlyExactVideoId.length > 0 ? earlyExactVideoId : ytlp_videoIdFromMenuRenderers(renderers);
+            NSString *exactVideoId = earlyExactVideoId;
             
             if (hasRecentTap && ytlp_lastTappedVideoId.length > 0) {
                 videoId = ytlp_lastTappedVideoId;
@@ -2063,23 +2025,12 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
                 }
             };
 
-            BOOL handled = NO;
-            if (separateItem) {
-                id localAction = ytlp_makeReplacementAction(action, YTLPLocalizedString(@"Add to Local Queue"), newHandler);
-                if (localAction) {
-                    NSUInteger insertAt = nativeFound ? MIN(queueIndex + 1, actions.count) : 0;
-                    [actions insertObject:localAction atIndex:insertAt];
-                    handled = YES;
-                }
-            }
-            // Normal mode (or the separate entry could not be built): replace the native handler
-            if (!handled && nativeFound) {
-                if (!ytlp_setActionHandler(action, newHandler)) {
-                    id replacement = ytlp_makeReplacementAction(action, nil, newHandler);
-                    if (replacement && queueIndex < actions.count) {
-                        actions[queueIndex] = replacement;
-                    }
-                }
+            id localAction = ytlp_makeReplacementAction(action, YTLPLocalizedString(@"Add to Local Queue"), newHandler);
+            if (localAction) {
+                NSUInteger insertAt = nativeFound ? MIN(queueIndex + 1, actions.count) : 0;
+                [actions insertObject:localAction atIndex:insertAt];
+            } else if (YTLP_DiagnosticsEnabled()) {
+                YTLPShowToast(YTLPLocalizedString(@"Could not add the local queue item to the menu"));
             }
         }
     } @catch (__unused NSException *e) {}
