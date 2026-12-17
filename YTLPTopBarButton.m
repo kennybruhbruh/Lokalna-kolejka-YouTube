@@ -194,6 +194,23 @@ static NSString *ytlp_styleName(YTLPBarStyle style) {
     }
 }
 
+#pragma mark - Icon
+
+// A glyph that fits a box, like the native icons (they are about 21x21pt, measured on screen). The SF Symbol is
+// wide (about 1.4:1), so at a fixed point size it came out far larger than its neighbours.
+static UIImage *ytlp_fittedSymbol(NSString *name, CGSize box, UIImageSymbolWeight weight) {
+    const CGFloat probeSize = 20.0;
+    UIImage *probe = [UIImage systemImageNamed:name
+                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:probeSize weight:weight]];
+    if (!probe) return nil;
+    CGSize natural = probe.size;
+    if (natural.width < 1.0 || natural.height < 1.0) return probe;
+    CGFloat factor = MIN(box.width / natural.width, box.height / natural.height);
+    UIImage *fitted = [UIImage systemImageNamed:name
+                              withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:probeSize * factor weight:weight]];
+    return fitted ?: probe;
+}
+
 #pragma mark - Diagnostics
 
 static void ytlp_dumpView(UIView *view, UIWindow *window, CGFloat maxY, int depth, int maxDepth, NSMutableString *out, NSUInteger *lines) {
@@ -211,12 +228,12 @@ static void ytlp_dumpView(UIView *view, UIWindow *window, CGFloat maxY, int dept
     for (UIView *sub in view.subviews) ytlp_dumpView(sub, window, maxY, depth + 1, maxDepth, out, lines);
 }
 
-static void ytlp_copyLayoutDump(UIWindow *window, UIView *anchor, YTLPBarStyle style, CGFloat pitch, CGFloat size, NSString *reason) {
+static void ytlp_copyLayoutDump(UIWindow *window, UIView *anchor, YTLPBarStyle style, CGFloat pitch, CGFloat size, NSString *reason, NSString *extra) {
     NSMutableString *dump = [NSMutableString stringWithFormat:@"YTLocalQueue top bar debug (%@)\nwindow %.0fx%.0f\n",
         reason, CGRectGetWidth(window.bounds), CGRectGetHeight(window.bounds)];
     if (anchor) {
-        [dump appendFormat:@"anchor=%@ style=%@ pitch=%.1f size=%.1f glassAvailable=%d\n",
-            NSStringFromClass([anchor class]), ytlp_styleName(style), pitch, size, ytlp_glassAvailable()];
+        [dump appendFormat:@"anchor=%@ style=%@ pitch=%.1f size=%.1f glassAvailable=%d %@\n",
+            NSStringFromClass([anchor class]), ytlp_styleName(style), pitch, size, ytlp_glassAvailable(), extra ?: @""];
         [dump appendString:@"--- anchor subtree ---\n"];
         NSUInteger anchorLines = 0;
         ytlp_dumpView(anchor, window, 10000.0, 0, 5, dump, &anchorLines);
@@ -287,12 +304,10 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
     button.frame = contentHost.bounds;
     button.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     button.tintColor = [UIColor labelColor];   // follows the light/dark appearance
-    // Plain icons are drawn like the native ones (thin, about 22pt); glass buttons use a slightly heavier glyph
-    CGFloat pointSize = (style == YTLPBarStylePlain) ? 21.0 : 19.0;
-    UIImageSymbolWeight weight = (style == YTLPBarStylePlain) ? UIImageSymbolWeightRegular : UIImageSymbolWeightMedium;
-    UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:pointSize weight:weight];
-    UIImage *icon = [UIImage systemImageNamed:@"text.line.first.and.arrowtriangle.forward" withConfiguration:config];
-    if (!icon) icon = [UIImage systemImageNamed:@"list.bullet" withConfiguration:config];
+    // Same visual weight as the native icons: they fill about 22 x 21pt and are drawn with a ~2pt stroke
+    const CGSize iconBox = CGSizeMake(23.0, 21.0);
+    UIImage *icon = ytlp_fittedSymbol(@"text.line.first.and.arrowtriangle.forward", iconBox, UIImageSymbolWeightSemibold);
+    if (!icon) icon = ytlp_fittedSymbol(@"list.bullet", iconBox, UIImageSymbolWeightSemibold);
     [button setImage:icon forState:UIControlStateNormal];
     button.accessibilityLabel = YTLPLocalizedString(@"Local Queue");
     [button addTarget:target action:@selector(tapped) forControlEvents:UIControlEventTouchUpInside];
@@ -304,8 +319,11 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
 }
 
 @implementation YTLPTopBarController {
-    UIView *_container;
+    UIView *_container;          // the visible button
+    UIControl *_proxy;           // invisible touch catcher, only when the button sits outside the reach of touches
     __weak UIView *_anchor;
+    __weak UIView *_host;
+    BOOL _siblingMode;
     YTLPBarStyle _style;
     CGFloat _pitch;
     CGFloat _size;
@@ -315,6 +333,7 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
     BOOL _started;
     BOOL _dumped;
     BOOL _everShown;
+    CFTimeInterval _fadeInUntil;
 }
 
 + (instancetype)shared {
@@ -333,9 +352,22 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
 }
 
 - (void)detach {
+    [_proxy removeFromSuperview];
+    _proxy = nil;
     [_container removeFromSuperview];
     _container = nil;
     _anchor = nil;
+    _host = nil;
+}
+
+- (void)setHiddenAll:(BOOL)hidden {
+    _container.hidden = hidden;
+    _proxy.hidden = hidden;
+}
+
+- (NSString *)modeSummary {
+    return [NSString stringWithFormat:@"sibling=%d proxy=%d parent=%@ host=%@", _siblingMode, _proxy != nil,
+            NSStringFromClass([_anchor.superview class]), NSStringFromClass([_host class])];
 }
 
 - (void)tapped {
@@ -360,7 +392,7 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
     if (gesture.state != UIGestureRecognizerStateBegan || !ytlp_diagnosticsOn()) return;
     UIWindow *window = ytlp_activeWindow();
     if (!window) return;
-    ytlp_copyLayoutDump(window, _anchor, _style, _pitch, _size, @"long press");
+    ytlp_copyLayoutDump(window, _anchor, _style, _pitch, _size, @"long press", [self modeSummary]);
 }
 
 - (void)noteFailure:(UIWindow *)window {
@@ -369,32 +401,32 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
     // Diagnostics: if the header row can't be found for a while, copy the top of the view tree once
     if (_dumped || !ytlp_diagnosticsOn() || now - _failingSince < 8.0) return;
     _dumped = YES;
-    ytlp_copyLayoutDump(window, nil, _style, _pitch, _size, @"header row not found");
+    ytlp_copyLayoutDump(window, nil, _style, _pitch, _size, @"header row not found", nil);
 }
 
 - (void)tick:(CADisplayLink *)link {
     if (!ytlp_topBarEnabled()) { [self detach]; return; }
 
     UIWindow *window = ytlp_activeWindow();
-    if (!window) { _container.hidden = YES; return; }
+    if (!window) { [self setHiddenAll:YES]; return; }
     // Something is presented over the app (sheet, queue, ...): the header is not reachable
-    if (window.rootViewController.presentedViewController) { _container.hidden = YES; return; }
+    if (window.rootViewController.presentedViewController) { [self setHiddenAll:YES]; return; }
     // Landscape on iPhone: a different header (or none), keep out of the way
     if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPhone
-        && CGRectGetWidth(window.bounds) > CGRectGetHeight(window.bounds)) { _container.hidden = YES; return; }
+        && CGRectGetWidth(window.bounds) > CGRectGetHeight(window.bounds)) { [self setHiddenAll:YES]; return; }
 
     CFTimeInterval now = CACurrentMediaTime();
     UIView *anchor = _anchor;
     BOOL anchorValid = anchor && anchor.window == window && anchor.superview;
     if (!anchorValid || now - _lastScan > 1.5) {
-        if (!anchorValid && now - _lastScan < 0.7) { _container.hidden = YES; return; }   // rate limit
+        if (!anchorValid && now - _lastScan < 0.7) { [self setHiddenAll:YES]; return; }   // rate limit
         _lastScan = now;
         NSDictionary *found = ytlp_findNavRow(window);
         if (!found) {
             // The header is briefly gone while tabs / the player change: keep the button (hidden) for a while
             // instead of tearing it down, so it does not flicker or fade in again
             if (_container && now - _lastFound < 2.0) {
-                _container.hidden = YES;
+                [self setHiddenAll:YES];
             } else {
                 [self detach];
             }
@@ -418,6 +450,49 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
     [self placeNextToAnchor:anchor inWindow:window];
 }
 
+// Can the button live inside the native buttons' own parent? Only when nothing on the way up clips it away.
+// There it moves, fades and is clipped exactly like the native buttons (no polling lag, no "floating").
+- (BOOL)canLiveNextToButtons:(UIView *)parent host:(UIView *)host target:(CGRect)target window:(UIWindow *)window {
+    if (!parent) return NO;
+    for (UIView *v = parent; v; v = v.superview) {
+        if (v.clipsToBounds) {
+            CGRect vr = [v convertRect:v.bounds toView:window];
+            if (!CGRectContainsRect(CGRectInset(vr, -1.0, -1.0), target)) return NO;
+        }
+        if (v == host) break;
+    }
+    return YES;
+}
+
+- (UIControl *)makeProxy {
+    UIControl *proxy = [[UIControl alloc] init];
+    proxy.tag = kYTLPTopBarTag;                                   // skipped by the row scan
+    proxy.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];   // invisible, but still hit-testable
+    proxy.isAccessibilityElement = YES;
+    proxy.accessibilityLabel = YTLPLocalizedString(@"Local Queue");
+    proxy.accessibilityTraits = UIAccessibilityTraitButton;
+    [proxy addTarget:self action:@selector(proxyDown) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
+    [proxy addTarget:self action:@selector(proxyRelease) forControlEvents:UIControlEventTouchUpOutside | UIControlEventTouchCancel | UIControlEventTouchDragExit];
+    [proxy addTarget:self action:@selector(proxyTapped) forControlEvents:UIControlEventTouchUpInside];
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(longPressed:)];
+    longPress.minimumPressDuration = 0.8;
+    [proxy addGestureRecognizer:longPress];
+    return proxy;
+}
+
+- (void)proxyDown {
+    [UIView animateWithDuration:0.12 animations:^{ self->_container.transform = CGAffineTransformMakeScale(0.9, 0.9); }];
+}
+
+- (void)proxyRelease {
+    [UIView animateWithDuration:0.18 animations:^{ self->_container.transform = CGAffineTransformIdentity; }];
+}
+
+- (void)proxyTapped {
+    [self proxyRelease];
+    [self tapped];
+}
+
 - (void)placeNextToAnchor:(UIView *)anchor inWindow:(UIWindow *)window {
     CGRect anchorRect = [anchor convertRect:anchor.bounds toView:window];
     // One step to the left of the first native button, same step as between the native buttons
@@ -427,11 +502,10 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
                                _size, _size);
 
     // Not enough room left of the buttons (the logo / a title lives there): do not draw over it
-    if (CGRectGetMinX(target) < 120.0) { _container.hidden = YES; return; }
+    if (CGRectGetMinX(target) < 120.0) { [self setHiddenAll:YES]; return; }
 
-    // Host: the closest ancestor of the buttons that is big enough to contain our button. Living inside the
-    // header's own view tree makes it move and hide together with the header.
-    UIView *host = _container.superview;
+    // Host: the closest ancestor of the buttons that is big enough to contain our button (touch reach)
+    UIView *host = _host;
     BOOL hostUsable = host && [anchor isDescendantOfView:host]
         && CGRectContainsRect(CGRectInset([host convertRect:host.bounds toView:window], -1.0, -1.0), target);
     if (!hostUsable) {
@@ -440,8 +514,14 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
             CGRect cr = [candidate convertRect:candidate.bounds toView:window];
             if (CGRectContainsRect(CGRectInset(cr, -1.0, -1.0), target)) { host = candidate; break; }
         }
-        if (!host) { _container.hidden = YES; return; }
+        if (!host) { [self setHiddenAll:YES]; return; }
+        _host = host;
     }
+
+    UIView *anchorParent = anchor.superview;
+    BOOL sibling = [self canLiveNextToButtons:anchorParent host:host target:target window:window];
+    UIView *visualParent = sibling ? anchorParent : host;
+    BOOL needProxy = sibling && anchorParent != host;
 
     BOOL created = NO;
     if (!_container) {
@@ -449,30 +529,91 @@ static UIView *ytlp_makeButtonContainer(CGFloat size, YTLPBarStyle style, id tar
         _container.alpha = 0.0;
         created = YES;
     }
-    if (_container.superview != host) {
+    if (_container.superview != visualParent) {
         [_container removeFromSuperview];
-        [host addSubview:_container];
-    } else if (host.subviews.lastObject != _container) {
-        [host bringSubviewToFront:_container];
+        [visualParent addSubview:_container];
+    } else if (visualParent.subviews.lastObject != _container) {
+        [visualParent bringSubviewToFront:_container];
+    }
+    _siblingMode = sibling;
+
+    // Geometry. Next to the native buttons: relative to the first one, so the two always move together.
+    CGPoint center;
+    if (sibling) {
+        CGPoint anchorCenter = anchor.center;                          // in the parent's coordinates
+        center = CGPointMake(anchorCenter.x - _pitch, anchorCenter.y);
+    } else {
+        CGRect frame = [host convertRect:target fromView:window];
+        center = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
+    }
+    if (!CGPointEqualToPoint(_container.center, center)) _container.center = center;
+    if (!CGSizeEqualToSize(_container.bounds.size, CGSizeMake(_size, _size))) {
+        _container.bounds = CGRectMake(0.0, 0.0, _size, _size);
+    }
+    if (_container.layer.cornerRadius > 0.0) _container.layer.cornerRadius = _size / 2.0;
+
+    // How much of the button is actually visible on screen (clipping by ancestors, window edge)
+    CGRect onScreen = [visualParent convertRect:_container.frame toView:window];
+    CGRect visible = onScreen;
+    for (UIView *v = visualParent; v && !CGRectIsNull(visible); v = v.superview) {
+        if (v.clipsToBounds) visible = CGRectIntersection(visible, [v convertRect:v.bounds toView:window]);
+    }
+    if (!CGRectIsNull(visible)) visible = CGRectIntersection(visible, window.bounds);
+    CGFloat area = CGRectGetWidth(onScreen) * CGRectGetHeight(onScreen);
+    CGFloat fraction = (CGRectIsNull(visible) || area < 1.0) ? 0.0 : (CGRectGetWidth(visible) * CGRectGetHeight(visible)) / area;
+
+    // Visibility chain of the native buttons (model values)
+    CGFloat chainAlpha = 1.0;
+    BOOL chainHidden = NO;
+    for (UIView *v = anchor; v && v != window; v = v.superview) {
+        chainAlpha *= v.alpha;
+        if (v.hidden) chainHidden = YES;
     }
 
-    CGRect frame = [host convertRect:target fromView:window];
-    if (!CGRectEqualToRect(_container.frame, frame)) _container.frame = frame;
-    if (_container.layer.cornerRadius > 0.0) _container.layer.cornerRadius = CGRectGetWidth(frame) / 2.0;
-
-    // Follow the visibility of the native buttons (they fade out while scrolling, during tab changes, etc.)
-    CGFloat alpha = 1.0;
-    BOOL hidden = NO;
-    for (UIView *v = anchor; v && v != host; v = v.superview) {
-        alpha *= v.alpha;
-        if (v.hidden) hidden = YES;
+    // Opacity. Next to the native buttons alpha / hiding / clipping come from the shared parent chain, exactly like
+    // theirs. Hosted higher up, the native fade is imitated by hand.
+    CGFloat targetAlpha = 1.0;
+    BOOL hideContainer = NO;
+    if (!sibling) {
+        CGFloat toHost = 1.0;
+        for (UIView *v = anchor; v && v != host; v = v.superview) {
+            toHost *= v.alpha;
+            if (v.hidden) hideContainer = YES;
+        }
+        targetAlpha = toHost * fraction;
     }
-    _container.hidden = hidden;
-    if (created && !_everShown) {
-        _everShown = YES;
-        [UIView animateWithDuration:0.2 animations:^{ self->_container.alpha = alpha; }];   // first appearance only
-    } else if (fabs(_container.alpha - alpha) > 0.01) {
-        _container.alpha = alpha;
+    _container.hidden = hideContainer;
+
+    CFTimeInterval now = CACurrentMediaTime();
+    if (created) {
+        if (!_everShown) {
+            _everShown = YES;
+            _fadeInUntil = now + 0.25;
+            _container.alpha = 0.0;
+            [UIView animateWithDuration:0.2 animations:^{ self->_container.alpha = targetAlpha; }];   // first appearance only
+        } else {
+            _container.alpha = targetAlpha;                                                             // re-created: no fade
+        }
+    } else if (now >= _fadeInUntil && fabs(_container.alpha - targetAlpha) > 0.01) {
+        _container.alpha = targetAlpha;
+    }
+
+    // Touches. Outside the parent's bounds the button cannot be hit, so an invisible catcher sits in the host.
+    if (needProxy) {
+        if (!_proxy) _proxy = [self makeProxy];
+        if (_proxy.superview != host) {
+            [_proxy removeFromSuperview];
+            [host addSubview:_proxy];
+        } else if (host.subviews.lastObject != _proxy) {
+            [host bringSubviewToFront:_proxy];
+        }
+        CGRect proxyFrame = [host convertRect:onScreen fromView:window];
+        if (!CGRectEqualToRect(_proxy.frame, proxyFrame)) _proxy.frame = proxyFrame;
+        _proxy.hidden = NO;
+        _proxy.userInteractionEnabled = !chainHidden && chainAlpha > 0.4 && fraction > 0.7;
+    } else if (_proxy) {
+        [_proxy removeFromSuperview];
+        _proxy = nil;
     }
 }
 
