@@ -1,6 +1,6 @@
 name: Build YTLocalQueue (dylib + deb)
 
-    branches: [ main ]
+on:
   workflow_dispatch:
 
 env:
