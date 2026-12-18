@@ -1649,20 +1649,62 @@ static void ytlp_tagAsOwnAction(id action) {
     @try { [action setValue:identifier forKey:@"accessibilityIdentifier"]; } @catch (__unused NSException *e) {}
 }
 
-// Builds a YTActionSheetAction with our handler. `nativeAction` (optional) supplies the icon and, when
-// `titleOverride` is empty, the title.
-static id ytlp_makeReplacementAction(id nativeAction, NSString *titleOverride, void (^handler)(id)) {
+// The menu lays the title out relative to the size of the icon image, so our icon has to have exactly the
+// size of the native ones (a bare SF Symbol has its own box and pushed the title about 5pt to the right).
+// Size of the icons of the other actions in the same menu; 24x24pt (YouTube's icon size) when unknown.
+static CGSize ytlp_referenceIconSize(NSArray *actions) {
+    static NSString *const keys[] = { @"iconImage", @"_iconImage", @"image", @"icon" };
+    for (id other in actions) {
+        for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+            id value = nil;
+            @try { value = [other valueForKey:keys[i]]; } @catch (__unused NSException *e) {}
+            if ([value isKindOfClass:[UIImage class]]) {
+                CGSize size = ((UIImage *)value).size;
+                if (size.width >= 12.0 && size.width <= 48.0 && size.height >= 12.0 && size.height <= 48.0) return size;
+            }
+        }
+    }
+    return CGSizeMake(24.0, 24.0);
+}
+
+// Our icon: an SF Symbol drawn centered into a canvas of exactly `canvas` size, as a template image so the
+// menu tints it like the native icons.
+static UIImage *ytlp_menuIconImage(CGSize canvas) {
+    NSString *name = @"text.badge.plus";
+    const CGFloat probeSize = 20.0;
+    UIImage *probe = [UIImage systemImageNamed:name
+                             withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:probeSize weight:UIImageSymbolWeightRegular]];
+    if (!probe || probe.size.width < 1.0 || probe.size.height < 1.0) return nil;
+
+    // The glyph of the native icons fills about 22 of their 24pt
+    CGFloat glyphBox = MIN(canvas.width, canvas.height) * 0.92;
+    CGFloat factor = MIN(glyphBox / probe.size.width, glyphBox / probe.size.height);
+    UIImage *symbol = [UIImage systemImageNamed:name
+                              withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:probeSize * factor weight:UIImageSymbolWeightRegular]] ?: probe;
+    UIImage *black = [symbol imageWithTintColor:[UIColor blackColor] renderingMode:UIImageRenderingModeAlwaysOriginal];
+
+    UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:canvas format:format];
+    UIImage *image = [renderer imageWithActions:^(UIGraphicsImageRendererContext *context) {
+        CGSize glyph = symbol.size;
+        [black drawInRect:CGRectMake((canvas.width - glyph.width) / 2.0, (canvas.height - glyph.height) / 2.0, glyph.width, glyph.height)];
+    }];
+    return [image imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+}
+
+// Builds a YTActionSheetAction with our handler. `nativeAction` (optional) supplies the title when
+// `titleOverride` is empty; `iconCanvas` is the size of the menu's icons.
+static id ytlp_makeReplacementAction(id nativeAction, NSString *titleOverride, CGSize iconCanvas, void (^handler)(id)) {
     Class cls = objc_getClass("YTActionSheetAction");
     if (!cls || !handler) return nil;
 
     NSString *title = titleOverride;
-    UIImage *icon = nil;
     if (title.length == 0) {
         @try { title = [nativeAction valueForKey:@"title"]; } @catch (__unused NSException *e) {}
     }
-    @try { icon = [nativeAction valueForKey:@"iconImage"]; } @catch (__unused NSException *e) {}
     if (![title isKindOfClass:[NSString class]] || title.length == 0) title = YTLPLocalizedString(@"Add to Local Queue");
-    if (![icon isKindOfClass:[UIImage class]]) icon = [UIImage systemImageNamed:@"text.badge.plus"];
+    UIImage *icon = ytlp_menuIconImage(iconCanvas);
+    if (!icon) icon = [UIImage systemImageNamed:@"text.badge.plus"];
 
     id h = [handler copy];
     id result = nil;
@@ -2025,7 +2067,7 @@ static NSMutableArray* ytlp_menuActionsForRenderers(id self, SEL _cmd, NSMutable
                 }
             };
 
-            id localAction = ytlp_makeReplacementAction(action, YTLPLocalizedString(@"Add to Local Queue"), newHandler);
+            id localAction = ytlp_makeReplacementAction(action, YTLPLocalizedString(@"Add to Local Queue"), ytlp_referenceIconSize(actions), newHandler);
             if (localAction) {
                 NSUInteger insertAt = nativeFound ? MIN(queueIndex + 1, actions.count) : 0;
                 [actions insertObject:localAction atIndex:insertAt];
